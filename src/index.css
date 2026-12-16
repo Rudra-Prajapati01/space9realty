@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --color-swiss-bg: #F7F7F5;
+  --color-swiss-card: #FFFFFF;
+  --color-swiss-ink: #111111;
+  --color-swiss-muted: #5A5A5A;
+  --color-swiss-border: #E5E5E2;
+  --color-swiss-red: #D91E2A;
+  --color-swiss-red-hover: #B81620;
+}
+
+@layer base {
+  html.lenis,
+  html.lenis body {
+    height: auto;
+  }
+
+  .lenis.lenis-smooth {
+    scroll-behavior: auto !important;
+  }
+
+  .lenis.lenis-smooth [data-lenis-prevent] {
+    overscroll-behavior: contain;
+  }
+
+  .lenis.lenis-stopped {
+    overflow: hidden;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #F7F7F5;
+    color: #111111;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+/* Subtle Swiss architectural vertical column grid */
+.swiss-grid-bg {
+  background-image: linear-gradient(
+    to right,
+    rgba(17, 17, 17, 0.055) 1px,
+    transparent 1px
+  );
+  background-size: calc(100% / 4) 100%;
+}
+
+@media (min-width: 1024px) {
+  .swiss-grid-bg {
+    background-size: calc(100% / 6) 100%;
+  }
+}
+
+@keyframes marquee-scroll {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-marquee {
+  display: flex;
+  width: max-content;
+  animation: marquee-scroll 34s linear infinite;
+}
+
+.animate-marquee:hover {
+  animation-play-state: paused;
+}
+
+.will-change-transform {
+  will-change: transform;
+}
