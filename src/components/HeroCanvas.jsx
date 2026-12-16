@@ -7,6 +7,7 @@ gsap.registerPlugin(ScrollTrigger);
 const TOTAL_FRAMES = 381;
 const INITIAL_BATCH = 24;
 const PRELOAD_CONCURRENCY = 8;
+const LERP_FACTOR = 0.18;
 
 const STAGE_LABELS = [
   '01 / EXTERIOR FACADE',
@@ -59,7 +60,6 @@ function drawCoverImage(ctx, img, canvasWidth, canvasHeight, progress = 0) {
   const offsetX = (canvasWidth - drawW) * focalX;
   const offsetY = (canvasHeight - drawH) * focalY;
 
-  ctx.clearRect(0, 0, canvasWidth, canvasHeight);
   ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
 }
 
@@ -73,6 +73,7 @@ export default function HeroCanvas() {
   const brandLettersRef = useRef(null);
   const brandSubRef = useRef(null);
   const progressBarRef = useRef(null);
+  const exitWashRef = useRef(null);
   const [activeStage, setActiveStage] = useState(0);
   const [isInitialReady, setIsInitialReady] = useState(false);
 
@@ -85,40 +86,81 @@ export default function HeroCanvas() {
     const state = {
       targetFrame: 0,
       currentFrame: 0,
-      progress: 0,
-      lastRendered: -1,
+      targetProgress: 0,
+      currentProgress: 0,
+      lastRenderedFrame: -1,
+      lastRenderedProgress: -1,
       width: 0,
       height: 0,
     };
 
     const images = new Array(TOTAL_FRAMES);
+    const decodedReady = new Array(TOTAL_FRAMES).fill(false);
+    let lastValidImage = null;
     let isUnmounted = false;
     let initialLoadedCount = 0;
 
-    const isReady = (img) => Boolean(img && img.complete && img.naturalWidth > 0);
+    const isImgUsable = (index) =>
+      Boolean(
+        decodedReady[index] &&
+          images[index] &&
+          images[index].complete &&
+          images[index].naturalWidth > 0
+      );
 
     const renderFrameIndex = (frameIndex) => {
       if (state.width <= 0 || state.height <= 0) return;
       const clamped = Math.min(TOTAL_FRAMES - 1, Math.max(0, frameIndex));
-      const targetImg = images[clamped];
 
-      if (isReady(targetImg)) {
-        drawCoverImage(ctx, targetImg, state.width, state.height, state.progress);
-        state.lastRendered = clamped;
+      if (isImgUsable(clamped)) {
+        lastValidImage = images[clamped];
+        drawCoverImage(
+          ctx,
+          lastValidImage,
+          state.width,
+          state.height,
+          state.currentProgress
+        );
+        state.lastRenderedFrame = clamped;
         return;
       }
 
+      // Nearest decoded frame fallback, or keep lastValidImage drawn
       for (let offset = 1; offset < TOTAL_FRAMES; offset++) {
         const prev = clamped - offset;
-        if (prev >= 0 && isReady(images[prev])) {
-          drawCoverImage(ctx, images[prev], state.width, state.height, state.progress);
+        if (prev >= 0 && isImgUsable(prev)) {
+          lastValidImage = images[prev];
+          drawCoverImage(
+            ctx,
+            lastValidImage,
+            state.width,
+            state.height,
+            state.currentProgress
+          );
           return;
         }
         const next = clamped + offset;
-        if (next < TOTAL_FRAMES && isReady(images[next])) {
-          drawCoverImage(ctx, images[next], state.width, state.height, state.progress);
+        if (next < TOTAL_FRAMES && isImgUsable(next)) {
+          lastValidImage = images[next];
+          drawCoverImage(
+            ctx,
+            lastValidImage,
+            state.width,
+            state.height,
+            state.currentProgress
+          );
           return;
         }
+      }
+
+      if (lastValidImage) {
+        drawCoverImage(
+          ctx,
+          lastValidImage,
+          state.width,
+          state.height,
+          state.currentProgress
+        );
       }
     };
 
@@ -134,14 +176,14 @@ export default function HeroCanvas() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       state.width = w;
       state.height = h;
-      state.lastRendered = -1;
+      state.lastRenderedFrame = -1;
       renderFrameIndex(Math.round(state.currentFrame));
     };
 
     handleResize();
     window.addEventListener('resize', handleResize);
 
-    // Controlled concurrency preloader
+    // Preload + pre-decode frames in controlled concurrency batches
     let nextQueueIndex = 0;
 
     const loadSingleFrame = (index, onDone) => {
@@ -150,8 +192,11 @@ export default function HeroCanvas() {
       if (index < INITIAL_BATCH) {
         img.fetchPriority = 'high';
       }
-      const handleFinish = () => {
+
+      const markDecoded = () => {
         if (isUnmounted) return;
+        decodedReady[index] = true;
+
         if (index < INITIAL_BATCH) {
           if (index === 0) {
             renderFrameIndex(0);
@@ -161,12 +206,31 @@ export default function HeroCanvas() {
             setIsInitialReady(true);
           }
         } else if (Math.abs(Math.round(state.currentFrame) - index) <= 2) {
-          state.lastRendered = -1;
+          state.lastRenderedFrame = -1;
+        }
+
+        if (onDone) onDone();
+      };
+
+      img.onload = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().then(markDecoded).catch(markDecoded);
+        } else {
+          markDecoded();
+        }
+      };
+
+      img.onerror = () => {
+        if (isUnmounted) return;
+        if (index < INITIAL_BATCH) {
+          initialLoadedCount += 1;
+          if (initialLoadedCount >= Math.min(INITIAL_BATCH, TOTAL_FRAMES)) {
+            setIsInitialReady(true);
+          }
         }
         if (onDone) onDone();
       };
-      img.onload = handleFinish;
-      img.onerror = handleFinish;
+
       img.src = getFramePath(index);
       images[index] = img;
     };
@@ -183,7 +247,6 @@ export default function HeroCanvas() {
     }
 
     const ctxGsap = gsap.context(() => {
-      // Initial subtle entrance on inner elements
       gsap.fromTo(
         subLabelRef.current,
         { y: 14, opacity: 0 },
@@ -203,27 +266,27 @@ export default function HeroCanvas() {
         }
       );
 
-      // Master 500vh scroll timeline covering all 381 frames
+      // Master 420vh scroll timeline: direct linear mapping + 0.18 rAF lerp
       const tl = gsap.timeline({
         scrollTrigger: {
           trigger: section,
           start: 'top top',
           end: 'bottom bottom',
-          scrub: 0.65,
+          scrub: true,
           invalidateOnRefresh: true,
           onUpdate: (self) => {
-            const progress = self.progress;
-            state.progress = progress;
-            state.targetFrame = progress * (TOTAL_FRAMES - 1);
+            const raw = Math.max(0, Math.min(1, self.progress));
+            state.targetProgress = raw;
+            state.targetFrame = raw * (TOTAL_FRAMES - 1);
 
             const nextStage = Math.min(
               STAGE_LABELS.length - 1,
-              Math.floor(progress * STAGE_LABELS.length)
+              Math.floor(raw * STAGE_LABELS.length)
             );
             setActiveStage((prev) => (prev === nextStage ? prev : nextStage));
 
             if (progressBarRef.current) {
-              progressBarRef.current.style.transform = `scaleX(${progress})`;
+              progressBarRef.current.style.transform = `scaleX(${raw})`;
             }
           },
         },
@@ -242,12 +305,12 @@ export default function HeroCanvas() {
         0.12
       );
 
-      // Phase 2: Bold Brand Reveal ("AURELIA") (0.48 -> 0.90)
+      // Phase 2: Bold Brand Reveal ("AURELIA") (0.46 -> 0.84)
       tl.fromTo(
         brandWrapRef.current,
         { autoAlpha: 0 },
         { autoAlpha: 1, duration: 0.05 },
-        0.48
+        0.46
       );
 
       tl.fromTo(
@@ -257,42 +320,54 @@ export default function HeroCanvas() {
           yPercent: 0,
           scale: 1,
           letterSpacing: '0.14em',
-          duration: 0.35,
+          duration: 0.32,
           ease: 'power4.out',
         },
-        0.5
+        0.48
       );
 
       tl.fromTo(
         brandSubRef.current,
         { y: 24, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.25, ease: 'power3.out' },
-        0.62
+        { y: 0, opacity: 1, duration: 0.22, ease: 'power3.out' },
+        0.58
+      );
+
+      // Phase 3: Seamless soft fade/lift transition into #F7F7F5 section below (0.88 -> 1.0)
+      tl.fromTo(
+        exitWashRef.current,
+        { opacity: 0 },
+        { opacity: 1, duration: 0.12, ease: 'power2.inOut' },
+        0.88
       );
     }, section);
 
     ScrollTrigger.refresh();
 
+    // Continuous 60fps rAF lerp loop decoupled from raw scroll events
     let rafId = 0;
-    let lastRenderedProgress = -1;
     const tick = () => {
-      const diff = state.targetFrame - state.currentFrame;
-      if (Math.abs(diff) > 0.02) {
-        state.currentFrame += diff * 0.24;
-      } else {
-        state.currentFrame = state.targetFrame;
-      }
+      const frameDiff = state.targetFrame - state.currentFrame;
+      const progDiff = state.targetProgress - state.currentProgress;
 
-      const rounded = Math.round(state.currentFrame);
-      const isMobilePortrait =
-        state.width > 0 && state.height > 0 && state.width < 768 && state.width < state.height;
-      const framingChanging =
-        (isMobilePortrait || state.progress <= 0.26) &&
-        Math.abs(state.progress - lastRenderedProgress) > 0.001;
+      if (Math.abs(frameDiff) >= 0.01 || Math.abs(progDiff) >= 0.0005) {
+        state.currentFrame += frameDiff * LERP_FACTOR;
+        state.currentProgress += progDiff * LERP_FACTOR;
 
-      if (state.lastRendered !== rounded || framingChanging) {
-        renderFrameIndex(rounded);
-        lastRenderedProgress = state.progress;
+        const rounded = Math.round(state.currentFrame);
+        const isMobilePortrait =
+          state.width > 0 &&
+          state.height > 0 &&
+          state.width < 768 &&
+          state.width < state.height;
+        const framingChanging =
+          (isMobilePortrait || state.currentProgress <= 0.26) &&
+          Math.abs(state.currentProgress - state.lastRenderedProgress) > 0.0008;
+
+        if (state.lastRenderedFrame !== rounded || framingChanging) {
+          renderFrameIndex(rounded);
+          state.lastRenderedProgress = state.currentProgress;
+        }
       }
 
       rafId = requestAnimationFrame(tick);
@@ -311,7 +386,7 @@ export default function HeroCanvas() {
     <section
       id="hero"
       ref={sectionRef}
-      className="relative h-[500vh] bg-[#0B0B0A] text-[#F6F4EF]"
+      className="relative h-[420vh] bg-[#0B0B0A] text-[#F6F4EF]"
     >
       <div className="sticky top-0 h-[100dvh] w-full overflow-hidden flex items-center justify-center">
         {/* Scroll-scrubbed Full-Bleed HTML5 Canvas */}
@@ -332,6 +407,13 @@ export default function HeroCanvas() {
             background:
               'radial-gradient(circle at center, rgba(11,11,10,0.20) 0%, rgba(11,11,10,0.58) 100%)',
           }}
+          aria-hidden="true"
+        />
+
+        {/* Seamless Exit Wash into #F7F7F5 Section Below */}
+        <div
+          ref={exitWashRef}
+          className="absolute inset-0 bg-[#F7F7F5] opacity-0 pointer-events-none z-25"
           aria-hidden="true"
         />
 
